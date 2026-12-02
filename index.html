@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e2e47">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Tournées flyers – Déco &amp; Réno</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--navy:#0e2e47;--yellow:#f5b82e;--ink:#10202e;--bg:#ffffff;--mute:#5b6b78;--red:#e4572e;--orange:#f39c34;--grey:#8a97a3}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+body{display:flex;flex-direction:column;height:100dvh}
+header{background:var(--navy);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:17px;margin:0;flex:1;letter-spacing:.3px}
+header button{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.4);border-radius:999px;padding:6px 12px;font-size:14px}
+#map{flex:1;min-height:0}
+.panel{background:#fff;border-top:1px solid #dde3e8;padding:12px 14px calc(12px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:10px;align-items:center}
+.big{flex:1;border:0;border-radius:14px;padding:16px;font-size:18px;font-weight:700;min-height:56px}
+.start{background:var(--yellow);color:var(--navy)}
+.stop{background:var(--red);color:#fff}
+.stats{display:flex;gap:16px;font-size:14px;color:var(--mute)}
+.stats b{color:var(--ink);font-size:17px}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:18px;height:5px;border-radius:3px;vertical-align:middle;margin-right:5px}
+select{font-size:15px;padding:8px;border-radius:10px;border:1px solid #cfd8df;background:#fff}
+.msg{font-size:14px;color:var(--mute)}
+.msg.err{color:var(--red);font-weight:600}
+dialog{border:0;border-radius:18px;padding:22px;max-width:360px;width:calc(100% - 32px)}
+dialog::backdrop{background:rgba(14,46,71,.55)}
+dialog h2{margin:0 0 8px;font-size:20px;color:var(--navy)}
+dialog p{margin:0 0 14px;color:var(--mute);font-size:15px}
+dialog input{width:100%;font-size:18px;padding:12px;border:1px solid #cfd8df;border-radius:10px;margin-bottom:14px}
+#list{max-height:30vh;overflow:auto;display:none}
+#list.open{display:block}
+#list div{padding:9px 2px;border-bottom:1px solid #eef1f4;font-size:14px;display:flex;justify-content:space-between;gap:8px;cursor:pointer}
+#list div span:last-child{color:var(--mute);white-space:nowrap}
+.linkbtn{background:none;border:0;color:var(--navy);font-weight:600;font-size:14px;padding:6px 0;text-decoration:underline}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tournées flyers</h1>
+  <button id="who" type="button">…</button>
+</header>
+<div id="map"></div>
+<div class="panel">
+  <div class="row">
+    <button id="go" class="big start" type="button">▶ Démarrer la tournée</button>
+  </div>
+  <div class="stats" id="stats" hidden>
+    <span>Durée <b id="sDur">0:00</b></span>
+    <span>Distance <b id="sKm">0,0 km</b></span>
+    <span>GPS <b id="sAcc">–</b></span>
+  </div>
+  <div class="msg" id="msg">Les rues déjà faites apparaissent en couleur sur la carte.</div>
+  <div class="row" style="justify-content:space-between">
+    <div class="legend">
+      <span><i style="background:var(--red)"></i>moins de 7 j</span>
+      <span><i style="background:var(--orange)"></i>7 à 30 j</span>
+      <span><i style="background:var(--grey)"></i>plus ancien</span>
+      <span><i style="background:#1d6fd8"></i>en cours</span>
+    </div>
+    <select id="period" aria-label="Période affichée">
+      <option value="30">30 jours</option>
+      <option value="90" selected>3 mois</option>
+      <option value="3650">Tout</option>
+    </select>
+  </div>
+  <button class="linkbtn" id="toggleList" type="button">Voir la liste des tournées</button>
+  <div id="list"></div>
+</div>
+
+<dialog id="nameDlg">
+  <form method="dialog" id="nameForm">
+    <h2>Qui distribue ?</h2>
+    <p>Ton prénom apparaîtra sur les rues que tu fais.</p>
+    <input id="nameInput" autocomplete="given-name" placeholder="Prénom" required maxlength="40">
+    <button class="big start" type="submit" style="width:100%">Valider</button>
+  </form>
+</dialog>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/dist/umd/supabase.js"></script>
+<script>
+{
+const SUPABASE_URL = 'https://twnsdwmpkvlzgehpxtia.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_TnR9Efdossay6TLY0ra_-w_jdW5pfQZ';
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:false}});
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch(e){ return null; } },
+  set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch(e){} },
+  del(k){ try { localStorage.removeItem(k); } catch(e){} }
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- Carte ----------
+const map = L.map('map', {zoomControl:true}).setView([44.645, -1.17], 14);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap'
+}).addTo(map);
+const pastLayer = L.layerGroup().addTo(map);
+let liveLine = L.polyline([], {color:'#1d6fd8', weight:8, opacity:.95}).addTo(map);
+let meDot = null;
+
+// ---------- Distributeur ----------
+let name = store.get('nom');
+function askName(){
+  $('nameInput').value = name || '';
+  $('nameDlg').showModal();
+}
+$('nameForm').addEventListener('submit', () => {
+  const v = $('nameInput').value.trim();
+  if (v) { name = v; store.set('nom', name); $('who').textContent = name; }
+});
+$('who').addEventListener('click', () => { if (!current) askName(); });
+$('who').textContent = name || 'Mon prénom';
+if (!name) askName();
+
+// ---------- Outils ----------
+function dist(a, b){
+  const R = 6371000, r = Math.PI/180;
+  const dLat = (b[0]-a[0])*r, dLng = (b[1]-a[1])*r;
+  const x = Math.sin(dLat/2)**2 + Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dLng/2)**2;
+  return 2*R*Math.asin(Math.sqrt(x));
+}
+function length(pts){ let d=0; for(let i=1;i<pts.length;i++) d+=dist(pts[i-1],pts[i]); return d; }
+const km = m => (m/1000).toFixed(1).replace('.', ',') + ' km';
+function dur(ms){ const m=Math.floor(ms/60000); return Math.floor(m/60)+':'+String(m%60).padStart(2,'0'); }
+function fmtDate(iso){ return new Date(iso).toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'}); }
+function colorFor(iso){
+  const days = (Date.now() - new Date(iso).getTime())/86400000;
+  return days < 7 ? '#e4572e' : days < 30 ? '#f39c34' : '#8a97a3';
+}
+function setMsg(t, err){ $('msg').textContent = t; $('msg').className = 'msg' + (err ? ' err' : ''); }
+
+// ---------- Historique ----------
+let rows = [];
+async function loadPast(){
+  const days = +$('period').value;
+  const since = new Date(Date.now() - days*86400000).toISOString();
+  const { data, error } = await sb.from('tournees')
+    .select('id,distributeur,debut,fin,points').gte('debut', since).order('debut', {ascending:false});
+  if (error) { setMsg('Impossible de charger l’historique (réseau ?)', true); return; }
+  rows = data || [];
+  pastLayer.clearLayers();
+  rows.slice().reverse().forEach(r => {
+    if (current && r.id === current.id) return;
+    const pts = (r.points || []).map(p => [p[0], p[1]]);
+    if (pts.length < 2) return;
+    L.polyline(pts, {color: colorFor(r.debut), weight: 7, opacity: .75})
+      .bindPopup('<b>' + esc(r.distributeur) + '</b><br>' + esc(fmtDate(r.debut)) + ' · ' + esc(km(length(pts))))
+      .addTo(pastLayer);
+  });
+  $('list').innerHTML = rows.length ? rows.map((r,i) =>
+    '<div data-i="'+i+'"><span>'+esc(r.distributeur)+' – '+esc(fmtDate(r.debut))+'</span><span>'+esc(km(length(r.points||[])))+'</span></div>'
+  ).join('') : '<div><span>Aucune tournée sur cette période.</span></div>';
+}
+$('period').addEventListener('change', loadPast);
+$('toggleList').addEventListener('click', () => {
+  const open = $('list').classList.toggle('open');
+  $('toggleList').textContent = open ? 'Masquer la liste' : 'Voir la liste des tournées';
+});
+$('list').addEventListener('click', e => {
+  const d = e.target.closest('[data-i]'); if (!d) return;
+  const r = rows[+d.dataset.i]; const pts = (r.points||[]).map(p=>[p[0],p[1]]);
+  if (pts.length) map.fitBounds(L.latLngBounds(pts), {padding:[30,30]});
+});
+
+// ---------- Tournée en cours ----------
+let current = store.get('tournee'); // {id, debut, points:[[lat,lng,t]]}
+let watchId = null, wakeLock = null, timer = null, dirty = false, saving = false;
+
+async function keepAwake(){
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch(e){}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && current) keepAwake();
+});
+
+async function save(final){
+  if (!current || saving) return;
+  if (!dirty && !final) return;
+  saving = true;
+  const patch = {points: current.points};
+  if (final) patch.fin = new Date().toISOString();
+  let ok = false;
+  if (!current.id) {
+    const { data, error } = await sb.from('tournees')
+      .insert({distributeur: name, debut: current.debut, points: current.points}).select('id').single();
+    if (!error && data) { current.id = data.id; store.set('tournee', current); ok = true; }
+    if (!error && final) { await sb.from('tournees').update({fin: patch.fin}).eq('id', current.id); }
+  } else {
+    const { error } = await sb.from('tournees').update(patch).eq('id', current.id);
+    ok = !error;
+  }
+  saving = false;
+  if (ok) { dirty = false; } else if (!final) { setMsg('Pas de réseau : la tournée est gardée sur le téléphone et sera envoyée plus tard.', true); }
+  return ok;
+}
+
+function onPos(pos){
+  const c = pos.coords;
+  $('sAcc').textContent = Math.round(c.accuracy) + ' m';
+  const p = [+c.latitude.toFixed(6), +c.longitude.toFixed(6), Math.round(pos.timestamp/1000)];
+  if (meDot) meDot.setLatLng(p); else meDot = L.circleMarker(p, {radius:8, color:'#fff', weight:3, fillColor:'#1d6fd8', fillOpacity:1}).addTo(map);
+  if (c.accuracy > 35) return;               // point trop imprécis
+  const pts = current.points, last = pts[pts.length-1];
+  if (last && dist(last, p) < 8) return;     // on n'a pas assez bougé
+  pts.push(p); dirty = true;
+  liveLine.addLatLng([p[0], p[1]]);
+  if (pts.length === 1) map.setView([p[0], p[1]], 17);
+  store.set('tournee', current);
+  updateStats();
+}
+function onErr(e){
+  if (e.code === 1) setMsg('Localisation refusée. Autorise la position pour ce site dans les réglages du téléphone.', true);
+  else if (current && !current.points.length) setMsg('Recherche du signal GPS…', false);
+}
+function updateStats(){
+  if (!current) return;
+  $('sDur').textContent = dur(Date.now() - new Date(current.debut).getTime());
+  $('sKm').textContent = km(length(current.points));
+}
+
+function startUI(){
+  $('go').textContent = '■ Terminer la tournée';
+  $('go').className = 'big stop';
+  $('stats').hidden = false;
+  setMsg('Tournée en cours, ' + name + '. Garde l’écran allumé et l’appli ouverte.');
+  liveLine.setLatLngs(current.points.map(p => [p[0], p[1]]));
+  watchId = navigator.geolocation.watchPosition(onPos, onErr, {enableHighAccuracy:true, maximumAge:0, timeout:20000});
+  keepAwake();
+  timer = setInterval(() => { updateStats(); save(false); }, 20000);
+  updateStats();
+}
+async function stop(){
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  clearInterval(timer); watchId = null;
+  try { if (wakeLock) await wakeLock.release(); } catch(e){}
+  $('go').disabled = true; setMsg('Enregistrement de la tournée…');
+  dirty = true;
+  const ok = await save(true);
+  $('go').disabled = false;
+  if (!ok) { setMsg('Pas de réseau : réessaie « Terminer » quand tu as du signal. Rien n’est perdu.', true); startUI(); return; }
+  current = null; store.del('tournee');
+  liveLine.setLatLngs([]);
+  $('go').textContent = '▶ Démarrer la tournée'; $('go').className = 'big start';
+  $('stats').hidden = true;
+  setMsg('Tournée enregistrée. Merci !');
+  loadPast();
+}
+
+$('go').addEventListener('click', async () => {
+  if (current) { stop(); return; }
+  if (!name) { askName(); return; }
+  if (!('geolocation' in navigator)) { setMsg('Ce téléphone ne donne pas accès au GPS.', true); return; }
+  current = {id: null, debut: new Date().toISOString(), points: []};
+  store.set('tournee', current);
+  startUI();
+  dirty = true; save(false); // crée la ligne dans la base dès que possible
+});
+
+// reprise d'une tournée interrompue (appli fermée, téléphone éteint)
+if (current) { setMsg('Reprise de la tournée en cours.'); startUI(); }
+
+loadPast();
+setInterval(() => { if (!current) loadPast(); }, 60000);
+}
+</script>
+</body>
+</html>
